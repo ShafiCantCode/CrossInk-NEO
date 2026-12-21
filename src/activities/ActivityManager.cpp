@@ -1,4 +1,5 @@
 #include "ActivityManager.h"
+#include "flashcards/FlashcardActivity.h"
 
 #if FREEINK_DEVICE_PICCO && CROSSINK_BATTERY_DIAG_LOG
 #include "util/BatteryDiagnosticLog.h"
@@ -1213,6 +1214,15 @@ void ActivityManager::goToFullScreenMessage(StrId title, StrId message) {
   replaceActivity(std::make_unique<FullScreenMessageActivity>(renderer, mappedInput, title, message));
 }
 
+void ActivityManager::goToFlashcards() {
+  auto flashcards = makeUniqueNoThrow<FlashcardActivity>(renderer, mappedInput);
+  if (!flashcards) {
+    LOG_ERR("ACT", "Cannot allocate Flashcards activity");
+    return;
+  }
+  replaceActivity(std::move(flashcards));
+}
+
 void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::RefreshMode initialRefreshMode) {
   std::string initialBookPath;
   if (returningHomeThroughSettings) {
@@ -1229,6 +1239,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, const HalDisplay::Ref
       initialMenuItem = HomeMenuItem::PLUGINS;
     } else if (activityName == "Library") {
       initialMenuItem = HomeMenuItem::LIBRARY;
+    } else if (activityName == "Flashcards") {
+      initialMenuItem = HomeMenuItem::FLASHCARDS;
     } else if (activityName == "OpdsBookBrowser") {
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "CrossPointWebServer") {

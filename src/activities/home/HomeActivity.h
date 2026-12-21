@@ -109,6 +109,7 @@ class HomeActivity final : public Activity {
   void onMinimalBrowseOpen();
   void onContinueReading();
   void onLibraryOpen();
+  void onFlashcardsOpen();
   void onSettingsOpen();
   void onFileTransferOpen();
   void onPluginsOpen();

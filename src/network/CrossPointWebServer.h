@@ -128,6 +128,16 @@ class CrossPointWebServer {
   void handleGetStatusBars() const;
   void handlePostStatusBars();
 
+  // Flashcard deck management handlers
+  void handleFlashcardsPage() const;
+  void handleFlashcardDecks() const;
+  void handleFlashcardDeckDetail() const;
+  void handleFlashcardExport() const;
+  void handleFlashcardImport();
+  void handleFlashcardReset();
+  void handleFlashcardDelete();
+  void handleFlashcardRename();
+
   // Font management handlers
   void handleFontsPage() const;
   void handleFontList() const;

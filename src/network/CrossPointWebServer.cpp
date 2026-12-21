@@ -54,6 +54,8 @@
 #include "activities/boot_sleep/ImageFolderIndex.h"
 #include "components/HeaderDate.h"
 #include "html/FilesPageHtml.generated.h"
+#include "flashcards/FlashcardDeck.h"
+#include "html/FlashcardsPageHtml.generated.h"
 #include "html/FontsPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
 #include "html/LogoPng.generated.h"
@@ -366,6 +368,65 @@ String normalizeWebPath(const String& inputPath) {
   return result;
 }
 
+// --- Flashcard helpers ---
+constexpr size_t FLASHCARD_IMPORT_MAX_BYTES = 48U * 1024U;
+
+// A deck is a .tsv/.csv file directly inside the flashcards deck folder.
+bool isFlashcardDeckFilePath(const String& path) {
+  const String prefix = String(flashcards::kDeckDirectory) + "/";
+  if (!path.startsWith(prefix) || path.length() <= prefix.length()) return false;
+  if (path.indexOf('/', prefix.length()) != -1) return false;
+  return FsHelpers::checkFileExtension(path, ".tsv") || FsHelpers::checkFileExtension(path, ".csv");
+}
+
+String normalizeFlashcardDeckPathArg(WebServer* server) {
+  if (server == nullptr || !server->hasArg("path")) return "";
+  const String path = normalizeWebPath(server->arg("path"));
+  return isFlashcardDeckFilePath(path) ? path : "";
+}
+
+String flashcardDeckPathForName(const String& rawName, const char* fallbackExt = ".tsv") {
+  String name = StringUtils::sanitizeFilename(rawName.c_str()).c_str();
+  if (name.isEmpty()) return "";
+  if (!FsHelpers::checkFileExtension(name, ".tsv") && !FsHelpers::checkFileExtension(name, ".csv")) {
+    name += fallbackExt;
+  }
+  String path = flashcards::kDeckDirectory;
+  path += "/";
+  path += name;
+  return isFlashcardDeckFilePath(path) ? path : "";
+}
+
+String flashcardJsonBody(WebServer* server) {
+  if (server == nullptr || !server->hasArg("plain")) return "";
+  return server->arg("plain");
+}
+
+void addFlashcardSummaryJson(JsonDocument& doc, const flashcards::DeckSummary& summary) {
+  doc["path"] = summary.path;
+  doc["title"] = summary.title;
+  doc["valid"] = summary.valid;
+  doc["totalCards"] = summary.totalCards;
+  doc["newCards"] = summary.newCards;
+  doc["dueCards"] = summary.dueCards;
+  doc["reviewedCards"] = summary.reviewedCards;
+  doc["learningCards"] = summary.learningCards;
+  doc["matureCards"] = summary.matureCards;
+  doc["totalReviews"] = summary.totalReviews;
+  doc["totalAgain"] = summary.totalAgain;
+  doc["totalHard"] = summary.totalHard;
+  doc["totalGood"] = summary.totalGood;
+  doc["totalEasy"] = summary.totalEasy;
+  doc["totalLapses"] = summary.totalLapses;
+  doc["sessionCount"] = summary.sessionCount;
+  doc["totalSessions"] = summary.totalSessions;
+  doc["lastStudiedSession"] = summary.lastStudiedSession;
+  doc["retentionPermille"] = summary.retentionPermille;
+  if (!summary.error.empty()) {
+    doc["error"] = summary.error;
+  }
+}
+
 bool isProtectedPath(const String& path) {
   if (protectedpaths::isSensitivePath(path.c_str())) return true;
   // Hidden/system items stay out of the default file-manager view. Enabling
@@ -571,6 +632,24 @@ void CrossPointWebServer::begin() {
   });
 
   // Font management endpoints
+  // Flashcard deck management endpoints
+  server->on("/flashcards", HTTP_GET, [this] { handleFlashcardsPage(); });
+  server->on("/api/flashcards/decks", HTTP_GET, [this] { handleFlashcardDecks(); });
+  server->on("/api/flashcards/deck", HTTP_GET, [this] { handleFlashcardDeckDetail(); });
+  server->on("/api/flashcards/export", HTTP_GET, [this] { handleFlashcardExport(); });
+  server->on("/api/flashcards/import", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleFlashcardImport();
+  });
+  server->on("/api/flashcards/reset", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleFlashcardReset();
+  });
+  server->on("/api/flashcards/delete", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleFlashcardDelete();
+  });
+  server->on("/api/flashcards/rename", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleFlashcardRename();
+  });
+
   server->on("/fonts", HTTP_GET, [this] { handleFontsPage(); });
   server->on("/api/fonts", HTTP_GET, [this] { handleFontList(); });
   server->on(
@@ -2625,6 +2704,419 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
     default:
       break;
   }
+}
+
+// --- Flashcard deck management handlers ---
+
+void CrossPointWebServer::handleFlashcardsPage() const {
+  sendStaticContent(server.get(), FlashcardsPageHtml, sizeof(FlashcardsPageHtml), FlashcardsPageHtmlETag);
+}
+
+void CrossPointWebServer::handleFlashcardDecks() const {
+  flashcards::ensureDirectories();
+
+  server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server->send(200, "application/json", "");
+  server->sendContent("[");
+
+  char output[512];
+  constexpr size_t outputSize = sizeof(output);
+  JsonDocument doc;
+  bool seenFirst = false;
+
+  for (const std::string& path : flashcards::scanDeckFiles()) {
+    const flashcards::DeckSummary summary = flashcards::summarizeDeck(path);
+    doc.clear();
+    addFlashcardSummaryJson(doc, summary);
+
+    const size_t written = serializeJson(doc, output, outputSize);
+    if (written >= outputSize) {
+      LOG_DBG("WEB", "Skipping oversized flashcard deck JSON for: %s", path.c_str());
+      continue;
+    }
+
+    if (seenFirst) {
+      server->sendContent(",");
+    } else {
+      seenFirst = true;
+    }
+    server->sendContent(output);
+  }
+
+  server->sendContent("]");
+  server->sendContent("");
+}
+
+void CrossPointWebServer::handleFlashcardDeckDetail() const {
+  const String path = normalizeFlashcardDeckPathArg(server.get());
+  if (path.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid deck path\"}");
+    return;
+  }
+
+  flashcards::Deck deck;
+  std::string error;
+  const bool valid = flashcards::loadDeck(path.c_str(), deck, &error);
+  if (valid) {
+    flashcards::loadProgress(deck, nullptr);
+  }
+  const flashcards::DeckSummary summary = flashcards::summarizeDeck(path.c_str());
+
+  server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server->send(200, "application/json", "");
+  server->sendContent("{\"summary\":");
+
+  char output[768];
+  JsonDocument doc;
+  doc.clear();
+  addFlashcardSummaryJson(doc, summary);
+  serializeJson(doc, output, sizeof(output));
+  server->sendContent(output);
+
+  server->sendContent(",\"cards\":[");
+  if (valid) {
+    bool seenFirst = false;
+    for (size_t i = 0; i < deck.cardRefs.size(); ++i) {
+      flashcards::Card card;
+      if (!flashcards::loadCard(deck, i, card, nullptr)) continue;
+      const flashcards::ProgressRecord* record = flashcards::findProgress(deck, card.hash);
+      doc.clear();
+      doc["hash"] = card.hash;
+      doc["front"] = card.front;
+      if (record != nullptr) {
+        doc["reviewCount"] = record->reviewCount;
+        doc["lapseCount"] = record->lapseCount;
+        doc["intervalSessions"] = record->intervalSessions;
+        doc["easePermille"] = record->easePermille;
+        doc["dueSession"] = record->dueSession;
+        doc["lastReviewedSession"] = record->lastReviewedSession;
+        doc["lastRating"] = record->lastRating;
+        doc["againCount"] = record->againCount;
+        doc["hardCount"] = record->hardCount;
+        doc["goodCount"] = record->goodCount;
+        doc["easyCount"] = record->easyCount;
+      } else {
+        doc["reviewCount"] = 0;
+      }
+      const size_t written = serializeJson(doc, output, sizeof(output));
+      if (written >= sizeof(output)) continue;
+      if (seenFirst) {
+        server->sendContent(",");
+      } else {
+        seenFirst = true;
+      }
+      server->sendContent(output);
+      yield();
+    }
+  }
+  server->sendContent("]}");
+  server->sendContent("");
+}
+
+void CrossPointWebServer::handleFlashcardExport() const {
+  flashcards::ensureDirectories();
+  const bool singleDeck = server->hasArg("path");
+  const String requestedPath = singleDeck ? normalizeFlashcardDeckPathArg(server.get()) : "";
+  if (singleDeck && requestedPath.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid deck path\"}");
+    return;
+  }
+
+  server->sendHeader("Content-Disposition", "attachment; filename=\"crossink-flashcards-progress.json\"");
+  server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server->send(200, "application/json", "");
+  server->sendContent("{\"version\":1,\"format\":\"crossink-flashcards-progress\",\"decks\":[");
+
+  std::vector<std::string> paths;
+  if (singleDeck) {
+    paths.push_back(requestedPath.c_str());
+  } else {
+    paths = flashcards::scanDeckFiles();
+  }
+
+  JsonDocument doc;
+  char output[768];
+  bool seenDeck = false;
+  for (const std::string& path : paths) {
+    flashcards::Deck deck;
+    std::string error;
+    if (!flashcards::loadDeck(path, deck, &error)) continue;
+    flashcards::loadProgress(deck, nullptr);
+
+    if (seenDeck) {
+      server->sendContent(",");
+    } else {
+      seenDeck = true;
+    }
+
+    doc.clear();
+    doc["path"] = deck.path;
+    doc["title"] = deck.title;
+    doc["deckHash"] = deck.deckHash;
+    doc["totalReviews"] = deck.totalReviews;
+    doc["totalAgain"] = deck.totalAgain;
+    doc["totalHard"] = deck.totalHard;
+    doc["totalGood"] = deck.totalGood;
+    doc["totalEasy"] = deck.totalEasy;
+    doc["totalLapses"] = deck.totalLapses;
+    doc["sessionCount"] = deck.sessionCount;
+    doc["totalSessions"] = deck.totalSessions;
+    doc["lastStudiedSession"] = deck.lastStudiedSession;
+    serializeJson(doc, output, sizeof(output));
+    server->sendContent(output);
+    server->sendContent(",\"records\":[");
+
+    bool seenRecord = false;
+    for (const flashcards::ProgressRecord& record : deck.progress) {
+      doc.clear();
+      doc["cardHash"] = record.cardHash;
+      doc["reviewCount"] = record.reviewCount;
+      doc["lapseCount"] = record.lapseCount;
+      doc["intervalSessions"] = record.intervalSessions;
+      doc["easePermille"] = record.easePermille;
+      doc["dueSession"] = record.dueSession;
+      doc["lastReviewedSession"] = record.lastReviewedSession;
+      doc["lastRating"] = record.lastRating;
+      doc["againCount"] = record.againCount;
+      doc["hardCount"] = record.hardCount;
+      doc["goodCount"] = record.goodCount;
+      doc["easyCount"] = record.easyCount;
+      const size_t written = serializeJson(doc, output, sizeof(output));
+      if (written >= sizeof(output)) continue;
+      if (seenRecord) {
+        server->sendContent(",");
+      } else {
+        seenRecord = true;
+      }
+      server->sendContent(output);
+    }
+    server->sendContent("]}");
+    yield();
+  }
+
+  server->sendContent("]}");
+  server->sendContent("");
+}
+
+void CrossPointWebServer::handleFlashcardImport() {
+  const String body = flashcardJsonBody(server.get());
+  if (body.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing JSON body\"}");
+    return;
+  }
+  if (body.length() > static_cast<int>(FLASHCARD_IMPORT_MAX_BYTES)) {
+    server->send(413, "application/json", "{\"error\":\"Import is too large\"}");
+    return;
+  }
+
+  JsonDocument doc;
+  const DeserializationError err = deserializeJson(doc, body);
+  if (err) {
+    server->send(400, "application/json", String("{\"error\":\"Invalid JSON: ") + err.c_str() + "\"}");
+    return;
+  }
+
+  JsonArray decksJson = doc["decks"].as<JsonArray>();
+  if (decksJson.isNull()) {
+    server->send(400, "application/json", "{\"error\":\"Missing decks array\"}");
+    return;
+  }
+
+  int mergedDecks = 0;
+  int mergedRecords = 0;
+  int skippedDecks = 0;
+  const std::vector<std::string> localPaths = flashcards::scanDeckFiles();
+
+  for (JsonObject importedDeck : decksJson) {
+    const uint32_t importedDeckHash = importedDeck["deckHash"] | 0UL;
+    if (importedDeckHash == 0) {
+      skippedDecks++;
+      continue;
+    }
+
+    flashcards::Deck deck;
+    bool found = false;
+    for (const std::string& path : localPaths) {
+      std::string error;
+      if (!flashcards::loadDeck(path, deck, &error)) continue;
+      if (deck.deckHash == importedDeckHash) {
+        flashcards::loadProgress(deck, nullptr);
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      skippedDecks++;
+      continue;
+    }
+
+    JsonArray records = importedDeck["records"].as<JsonArray>();
+    if (records.isNull()) {
+      skippedDecks++;
+      continue;
+    }
+
+    for (JsonObject importedRecord : records) {
+      const uint32_t cardHash = importedRecord["cardHash"] | 0UL;
+      if (cardHash == 0 || flashcards::findProgress(deck, cardHash) == nullptr) {
+        bool cardExists = false;
+        for (const flashcards::CardRef& card : deck.cardRefs) {
+          if (card.hash == cardHash) {
+            cardExists = true;
+            break;
+          }
+        }
+        if (!cardExists) continue;
+      }
+
+      flashcards::ProgressRecord& local = flashcards::findOrCreateProgress(deck, cardHash);
+      const uint16_t importedReviewCount = importedRecord["reviewCount"] | 0;
+      const uint16_t importedLastReviewed = importedRecord["lastReviewedSession"] | 0;
+      const bool shouldMerge = importedReviewCount > local.reviewCount ||
+                               (importedReviewCount == local.reviewCount &&
+                                importedLastReviewed > local.lastReviewedSession);
+      if (!shouldMerge) continue;
+
+      local.reviewCount = importedReviewCount;
+      local.lapseCount = importedRecord["lapseCount"] | 0;
+      local.intervalSessions = importedRecord["intervalSessions"] | 0;
+      local.easePermille = importedRecord["easePermille"] | 2500;
+      local.dueSession = importedRecord["dueSession"] | 0;
+      local.lastReviewedSession = importedLastReviewed;
+      local.lastRating = importedRecord["lastRating"] | 0;
+      local.againCount = importedRecord["againCount"] | 0;
+      local.hardCount = importedRecord["hardCount"] | 0;
+      local.goodCount = importedRecord["goodCount"] | 0;
+      local.easyCount = importedRecord["easyCount"] | 0;
+      mergedRecords++;
+    }
+
+    deck.totalReviews = std::max<uint32_t>(deck.totalReviews, importedDeck["totalReviews"] | 0UL);
+    deck.totalAgain = std::max<uint32_t>(deck.totalAgain, importedDeck["totalAgain"] | 0UL);
+    deck.totalHard = std::max<uint32_t>(deck.totalHard, importedDeck["totalHard"] | 0UL);
+    deck.totalGood = std::max<uint32_t>(deck.totalGood, importedDeck["totalGood"] | 0UL);
+    deck.totalEasy = std::max<uint32_t>(deck.totalEasy, importedDeck["totalEasy"] | 0UL);
+    deck.totalLapses = std::max<uint32_t>(deck.totalLapses, importedDeck["totalLapses"] | 0UL);
+    deck.sessionCount = std::max<uint16_t>(deck.sessionCount, importedDeck["sessionCount"] | 0);
+    deck.totalSessions = std::max<uint16_t>(deck.totalSessions, importedDeck["totalSessions"] | 0);
+    deck.lastStudiedSession = std::max<uint16_t>(deck.lastStudiedSession, importedDeck["lastStudiedSession"] | 0);
+    flashcards::saveProgress(deck);
+    mergedDecks++;
+  }
+
+  JsonDocument out;
+  out["ok"] = true;
+  out["mergedDecks"] = mergedDecks;
+  out["mergedRecords"] = mergedRecords;
+  out["skippedDecks"] = skippedDecks;
+  String json;
+  serializeJson(out, json);
+  server->send(200, "application/json", json);
+}
+
+void CrossPointWebServer::handleFlashcardReset() {
+  const String body = flashcardJsonBody(server.get());
+  JsonDocument doc;
+  if (!body.isEmpty() && deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  const String path = normalizeWebPath(doc["path"] | "");
+  if (!isFlashcardDeckFilePath(path)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid deck path\"}");
+    return;
+  }
+  const std::string progressPath = flashcards::progressPathForDeck(path.c_str());
+  if (Storage.exists(progressPath.c_str())) {
+    Storage.remove(progressPath.c_str());
+  }
+  server->send(200, "application/json", "{\"ok\":true}");
+}
+
+void CrossPointWebServer::handleFlashcardDelete() {
+  const String body = flashcardJsonBody(server.get());
+  JsonDocument doc;
+  if (body.isEmpty() || deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  const String path = normalizeWebPath(doc["path"] | "");
+  if (!isFlashcardDeckFilePath(path)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid deck path\"}");
+    return;
+  }
+  const bool deleteProgress = doc["deleteProgress"] | true;
+  if (deleteProgress) {
+    const std::string progressPath = flashcards::progressPathForDeck(path.c_str());
+    if (Storage.exists(progressPath.c_str())) {
+      Storage.remove(progressPath.c_str());
+    }
+  }
+  if (Storage.exists(path.c_str()) && !Storage.remove(path.c_str())) {
+    server->send(500, "application/json", "{\"error\":\"Failed to delete deck\"}");
+    return;
+  }
+  server->send(200, "application/json", "{\"ok\":true}");
+}
+
+void CrossPointWebServer::handleFlashcardRename() {
+  const String body = flashcardJsonBody(server.get());
+  JsonDocument doc;
+  if (body.isEmpty() || deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  const String oldPath = normalizeWebPath(doc["path"] | "");
+  if (!isFlashcardDeckFilePath(oldPath)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid deck path\"}");
+    return;
+  }
+  if (!Storage.exists(oldPath.c_str())) {
+    server->send(404, "application/json", "{\"error\":\"Deck not found\"}");
+    return;
+  }
+
+  const char* fallbackExt = FsHelpers::checkFileExtension(oldPath, ".csv") ? ".csv" : ".tsv";
+  const String newPath = flashcardDeckPathForName(doc["name"] | "", fallbackExt);
+  if (newPath.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid deck name\"}");
+    return;
+  }
+  if (newPath == oldPath) {
+    server->send(200, "application/json", "{\"ok\":true}");
+    return;
+  }
+  if (Storage.exists(newPath.c_str())) {
+    server->send(409, "application/json", "{\"error\":\"Target deck already exists\"}");
+    return;
+  }
+
+  HalFile file = Storage.open(oldPath.c_str());
+  if (!file) {
+    server->send(500, "application/json", "{\"error\":\"Failed to open deck\"}");
+    return;
+  }
+  const bool renamed = file.rename(newPath.c_str());
+  file.close();
+  if (!renamed) {
+    server->send(500, "application/json", "{\"error\":\"Failed to rename deck\"}");
+    return;
+  }
+
+  const std::string oldProgress = flashcards::progressPathForDeck(oldPath.c_str());
+  const std::string newProgress = flashcards::progressPathForDeck(newPath.c_str());
+  if (Storage.exists(oldProgress.c_str())) {
+    if (Storage.exists(newProgress.c_str())) Storage.remove(newProgress.c_str());
+    Storage.rename(oldProgress.c_str(), newProgress.c_str());
+  }
+
+  JsonDocument out;
+  out["ok"] = true;
+  out["path"] = newPath;
+  String json;
+  serializeJson(out, json);
+  server->send(200, "application/json", json);
 }
 
 // --- Font management handlers ---

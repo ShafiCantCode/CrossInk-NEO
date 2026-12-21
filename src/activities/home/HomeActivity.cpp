@@ -57,6 +57,7 @@ enum class HomeMenuAction {
   BrowseFiles,
   ContinueReading,
   Library,
+  Flashcards,
   Plugins,
   ReadingStats,
   Bookmarks,
@@ -71,7 +72,7 @@ struct HomeMenuEntry {
 };
 
 struct HomeMenuEntries {
-  static constexpr int kCapacity = 8;
+  static constexpr int kCapacity = 10;
   std::array<HomeMenuEntry, kCapacity> entries{};
   int count = 0;
 
@@ -236,6 +237,7 @@ void appendHomeMenuItems(HomeMenuEntries& items, bool hasPlugins, bool hasReadin
                          bool hasClippings) {
   items.push({tr(STR_BROWSE_FILES), Folder, HomeMenuAction::BrowseFiles});
   items.push({tr(STR_LIBRARY), Library, HomeMenuAction::Library});
+  items.push({tr(STR_FLASHCARDS), Book, HomeMenuAction::Flashcards});
 
   if (hasPlugins) {
     items.push({tr(STR_PLUGINS), UIIcon::Plugins, HomeMenuAction::Plugins});
@@ -264,6 +266,7 @@ HomeMenuEntries buildMinimalMenuItems(bool hasPlugins, bool hasReadingStats, boo
   } else {
     items.push({tr(STR_LIBRARY), Library, HomeMenuAction::Library});
   }
+  items.push({tr(STR_FLASHCARDS), Book, HomeMenuAction::Flashcards});
 
   if (hasPlugins) {
     items.push({tr(STR_PLUGINS), UIIcon::Plugins, HomeMenuAction::Plugins});
@@ -297,6 +300,8 @@ HomeMenuAction homeActionForInitialMenuItem(HomeMenuItem item) {
       return HomeMenuAction::Library;
     case HomeMenuItem::PLUGINS:
       return HomeMenuAction::Plugins;
+    case HomeMenuItem::FLASHCARDS:
+      return HomeMenuAction::Flashcards;
     case HomeMenuItem::FILE_TRANSFER:
       return HomeMenuAction::FileTransfer;
     case HomeMenuItem::SETTINGS_MENU:
@@ -875,6 +880,7 @@ void HomeActivity::onEnter() {
       case HomeMenuItem::SETTINGS_MENU:
         selectorIndex = base + 3 + hasPlugins;
         break;
+      case HomeMenuItem::FLASHCARDS:  // Not shown in the cover-grid layout.
       case HomeMenuItem::NONE:
         break;
     }
@@ -1458,6 +1464,9 @@ void HomeActivity::loop() {
           case HomeMenuAction::Library:
             onLibraryOpen();
             break;
+          case HomeMenuAction::Flashcards:
+            onFlashcardsOpen();
+            break;
           case HomeMenuAction::Plugins:
             onPluginsOpen();
             break;
@@ -1701,6 +1710,9 @@ void HomeActivity::loop() {
         break;
       case HomeMenuAction::Library:
         onLibraryOpen();
+        break;
+      case HomeMenuAction::Flashcards:
+        onFlashcardsOpen();
         break;
       case HomeMenuAction::Plugins:
         onPluginsOpen();
@@ -2304,6 +2316,7 @@ void HomeActivity::onContinueReading() {
 }
 
 void HomeActivity::onLibraryOpen() { activityManager.goToLibrary(); }
+void HomeActivity::onFlashcardsOpen() { activityManager.goToFlashcards(); }
 
 void HomeActivity::onSettingsOpen() { activityManager.goToSettings(); }
 
