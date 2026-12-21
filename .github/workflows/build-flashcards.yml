@@ -1,0 +1,24 @@
+name: Build default firmware
+on:
+  push:
+    branches: [flashcards]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/setup-platformio
+        with:
+          cache-scope: default
+      - name: Build default firmware
+        run: pio run -j1 -e default | tee pio.log
+      - name: Show flash and RAM use
+        run: grep -E "RAM:|Flash:" pio.log || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-default
+          path: .pio/build/default/firmware.bin
