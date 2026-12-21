@@ -1,7 +1,7 @@
 name: Build default firmware
 on:
   push:
-    branches: [flashcards]
+    branches: ['**']
   workflow_dispatch:
 
 jobs:
