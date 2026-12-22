@@ -32,6 +32,34 @@ and 300 cards loaded per session.
   Editing a deck file keeps progress for unchanged cards.
 - The e-ink full-refresh cadence follows Settings > Display > Refresh Frequency.
 
+## Buttons and orientation
+
+At the bottom of the top-level deck list, **Flashcard settings** opens the controls:
+
+- **Orientation**: Portrait, Landscape CW, Portrait 180 or Landscape CCW. Press Confirm to
+  cycle. Flashcards use it while you study and CrossInk returns to portrait afterwards.
+- **Flip card, Again, Hard, Good, Easy, Back**: select one and press Confirm, then press
+  the button you want. **Hold** the button to bind a long press instead of a short press.
+  Waiting 10 seconds cancels.
+- **Reset buttons to default** restores the original layout.
+
+Defaults: Confirm flips and rates Good, holding Confirm rates Easy, Left/Up is Again,
+Right/Down is Hard, and Back goes back (to the deck list from a question, to the
+question from an answer).
+
+Rules:
+
+- Any of Back, Confirm, Left, Right, Up and Down can be used, as a short press or a hold.
+  The same button can have both, for example short = Good and hold = Easy.
+- Flip only applies on the question screen; the four ratings only apply on the answer
+  screen. So Flip and Good can share a button.
+- Binding a button that another action on the same screen already uses takes it from that
+  action. Flip, Good and Back always keep a button; if the one you picked is the last
+  button of one of those, you are asked to move that action first.
+- In portrait the on-screen hints follow your layout. In landscape the buttons are on the
+  side of the screen, so the assignments are listed as text along the bottom instead.
+- Settings are saved in `/.crosspoint/flashcards/controls.bin`.
+
 ## Web deck management
 
 Start File Transfer, open the device's web address, and choose **Flashcards**:

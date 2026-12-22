@@ -6,11 +6,12 @@
 #include <vector>
 
 #include "activities/Activity.h"
+#include "flashcards/FlashcardControls.h"
 #include "flashcards/FlashcardDeck.h"
 #include "util/ButtonNavigator.h"
 
 class FlashcardActivity final : public Activity {
-  enum class Screen { DeckSelect, CardFront, CardBack, Stats, Error };
+  enum class Screen { DeckSelect, CardFront, CardBack, Stats, Error, Settings, Capture };
 
   struct BrowseEntry {
     flashcards::DirEntry entry;
@@ -40,8 +41,31 @@ class FlashcardActivity final : public Activity {
   int easyCount = 0;
   int cardsUntilFullRefresh = 30;
   bool fullRefreshNextRender = false;
-  bool easyLongPressFired = false;
+  flashcards::Controls controls;
+  uint8_t holdMask = 0;  // buttons whose hold already fired; their release must not trigger anything
+  int settingsIndex = 0;
+  flashcards::Action captureAction = flashcards::Action::Flip;
+  unsigned long captureStartedAt = 0;
+  std::string notice;
   std::string errorMessage;
+
+  bool atRoot() const { return browseDir == flashcards::kDeckDirectory; }
+  // The deck list shows a trailing "settings" row at the top level.
+  int rowCount() const { return static_cast<int>(entries.size()) + (atRoot() ? 1 : 0); }
+  bool isSettingsRow(int index) const { return atRoot() && index == static_cast<int>(entries.size()); }
+  bool isLandscape() const { return flashcards::isLandscapeOrientation(controls.orientation); }
+  int hintsHeight() const;
+
+  void applyOrientation();
+  void handleStudyInput();
+  void performAction(flashcards::Action action);
+  void suppressRelease(uint8_t buttonIndex);
+  void activateSettingsRow();
+  std::string labelForButton(flashcards::Context context, uint8_t buttonIndex) const;
+  void drawHints(const char* back, const char* confirm, const char* left, const char* right, const char* up = nullptr,
+                 const char* down = nullptr, bool legendIncludesNavigation = true);
+  void drawSettings();
+  void drawCapture();
 
   void loadDeckList();
   void startStudy(const std::string& path, bool isFolder);
@@ -62,6 +86,7 @@ class FlashcardActivity final : public Activity {
       : Activity("Flashcards", renderer, mappedInput) {}
 
   void onEnter() override;
+  void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
 };
