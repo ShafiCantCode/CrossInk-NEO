@@ -3,10 +3,12 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <MemoryBudget.h>
+#include <TrustedTime.h>
 #include <common/FsApiConstants.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 #include <utility>
@@ -17,7 +19,8 @@ namespace {
 
 constexpr char TAG[] = "FCARD";
 constexpr uint32_t kProgressMagic = 0x31434658;  // "XFC1"
-constexpr uint16_t kProgressVersion = 2;
+constexpr uint16_t kProgressVersion = 3;
+constexpr uint16_t kProgressVersionV2 = 2;
 constexpr uint16_t kProgressVersionV1 = 1;
 
 struct ProgressHeader {
@@ -70,6 +73,24 @@ struct ProgressRecordV2 {
   uint16_t easyCount = 0;
   uint8_t lastRating = 0;
 };
+
+struct ProgressRecordV3 {
+  uint32_t cardHash = 0;
+  uint16_t reviewCount = 0;
+  uint16_t lapseCount = 0;
+  uint16_t intervalSessions = 0;
+  uint16_t easePermille = 2500;
+  uint16_t dueSession = 0;
+  uint16_t lastReviewedSession = 0;
+  uint16_t againCount = 0;
+  uint16_t hardCount = 0;
+  uint16_t goodCount = 0;
+  uint16_t easyCount = 0;
+  uint8_t lastRating = 0;
+  uint16_t lastReviewedDay = 0;
+};
+
+bool gConfidenceDecayEnabled = true;
 
 static_assert(sizeof(ProgressHeaderV1) == 20, "Unexpected flashcard v1 header layout");
 static_assert(sizeof(ProgressRecordV1) == 16, "Unexpected flashcard v1 record layout");
@@ -520,7 +541,8 @@ bool loadProgress(Deck& deck, std::string* error) {
   ProgressHeaderV1 headerPrefix{};
   if (file.read(&headerPrefix, sizeof(headerPrefix)) != static_cast<int>(sizeof(headerPrefix)) ||
       headerPrefix.magic != kProgressMagic ||
-      (headerPrefix.version != kProgressVersionV1 && headerPrefix.version != kProgressVersion)) {
+      (headerPrefix.version != kProgressVersionV1 && headerPrefix.version != kProgressVersionV2 &&
+       headerPrefix.version != kProgressVersion)) {
     file.close();
     setError(error, "Progress file is incompatible");
     return false;
@@ -530,7 +552,7 @@ bool loadProgress(Deck& deck, std::string* error) {
   deck.sessionCount = headerPrefix.sessionCount;
   deck.totalSessions = headerPrefix.totalSessions;
 
-  if (headerPrefix.version == kProgressVersion) {
+  if (headerPrefix.version >= kProgressVersionV2) {
     ProgressHeader rest{};
     rest.magic = headerPrefix.magic;
     rest.version = headerPrefix.version;
@@ -585,7 +607,7 @@ bool loadProgress(Deck& deck, std::string* error) {
         record.easyCount = 1;
       }
       if (record.reviewCount > 0) record.lastReviewedSession = deck.sessionCount;
-    } else {
+    } else if (headerPrefix.version == kProgressVersionV2) {
       ProgressRecordV2 diskRecord{};
       if (file.read(&diskRecord, sizeof(diskRecord)) != static_cast<int>(sizeof(diskRecord))) break;
       record.cardHash = diskRecord.cardHash;
@@ -600,10 +622,35 @@ bool loadProgress(Deck& deck, std::string* error) {
       record.goodCount = diskRecord.goodCount;
       record.easyCount = diskRecord.easyCount;
       record.lastRating = diskRecord.lastRating;
+    } else {
+      ProgressRecordV3 diskRecord{};
+      if (file.read(&diskRecord, sizeof(diskRecord)) != static_cast<int>(sizeof(diskRecord))) break;
+      record.cardHash = diskRecord.cardHash;
+      record.reviewCount = diskRecord.reviewCount;
+      record.lapseCount = diskRecord.lapseCount;
+      record.intervalSessions = diskRecord.intervalSessions;
+      record.easePermille = diskRecord.easePermille;
+      record.dueSession = diskRecord.dueSession;
+      record.lastReviewedSession = diskRecord.lastReviewedSession;
+      record.againCount = diskRecord.againCount;
+      record.hardCount = diskRecord.hardCount;
+      record.goodCount = diskRecord.goodCount;
+      record.easyCount = diskRecord.easyCount;
+      record.lastRating = diskRecord.lastRating;
+      record.lastReviewedDay = diskRecord.lastReviewedDay;
     }
     if (record.cardHash != 0) deck.progress.push_back(record);
   }
   file.close();
+
+  // Cards reviewed before dates were recorded start their decay clock from today. The date is saved with the
+  // next save, so decay for such a deck begins the first time it is studied after the update.
+  const uint16_t today = currentDay();
+  if (today != 0) {
+    for (ProgressRecord& record : deck.progress) {
+      if (record.reviewCount > 0 && record.lastReviewedDay == 0) record.lastReviewedDay = today;
+    }
+  }
 
   if (headerPrefix.version == kProgressVersionV1) {
     for (const ProgressRecord& record : deck.progress) {
@@ -644,7 +691,7 @@ bool saveProgress(const Deck& deck) {
                         deck.lastStudiedSession};
   bool ok = file.write(&header, sizeof(header)) == sizeof(header);
   for (const ProgressRecord& record : deck.progress) {
-    ProgressRecordV2 diskRecord{};
+    ProgressRecordV3 diskRecord{};
     diskRecord.cardHash = record.cardHash;
     diskRecord.reviewCount = record.reviewCount;
     diskRecord.lapseCount = record.lapseCount;
@@ -657,6 +704,7 @@ bool saveProgress(const Deck& deck) {
     diskRecord.goodCount = record.goodCount;
     diskRecord.easyCount = record.easyCount;
     diskRecord.lastRating = record.lastRating;
+    diskRecord.lastReviewedDay = record.lastReviewedDay;
     if (file.write(&diskRecord, sizeof(diskRecord)) != sizeof(diskRecord)) {
       ok = false;
       break;
@@ -664,6 +712,70 @@ bool saveProgress(const Deck& deck) {
   }
   file.close();
   return ok;
+}
+
+uint16_t currentDay() {
+  const int64_t now = trustedtime::trustedNow();
+  if (now <= 0) return 0;
+  const int64_t days = now / 86400;
+  return (days > 0 && days <= UINT16_MAX) ? static_cast<uint16_t>(days) : 0;
+}
+
+void setConfidenceDecayEnabled(const bool enabled) { gConfidenceDecayEnabled = enabled; }
+
+bool confidenceDecayEnabled() { return gConfidenceDecayEnabled; }
+
+uint8_t cardConfidence(const ProgressRecord& record) {
+  return cardConfidenceAt(record, currentDay(), gConfidenceDecayEnabled);
+}
+
+uint8_t cardConfidenceAt(const ProgressRecord& record, const uint16_t today, const bool decay) {
+  if (record.reviewCount == 0) return 0;
+
+  uint32_t score = 20;
+  if (record.lastRating != static_cast<uint8_t>(Rating::Again)) {
+    // How far apart the reviews have become.
+    const uint16_t interval = record.intervalSessions;
+    score = 30;
+    if (interval >= 16) {
+      score = 100;
+    } else if (interval >= 8) {
+      score = 85;
+    } else if (interval >= 4) {
+      score = 70;
+    } else if (interval >= 3) {
+      score = 55;
+    } else if (interval >= 2) {
+      score = 45;
+    }
+
+    // A card that is always answered Hard still gets a longer interval, so scale the score by how well it has been
+    // answered over its whole history: Good and Easy count fully, Hard counts as 40%, Again as nothing.
+    const uint32_t answers = static_cast<uint32_t>(record.againCount) + record.hardCount + record.goodCount +
+                             record.easyCount;
+    if (answers > 0) {
+      const uint32_t quality = (100U * (static_cast<uint32_t>(record.goodCount) + record.easyCount) +
+                                40U * record.hardCount) /
+                               answers;
+      score = score * std::max<uint32_t>(quality, 20U) / 100U;
+    }
+  }
+
+  // Forgetting: the score halves every (4 + 2 x interval) days since the last review, so cards with long intervals
+  // fade slowly and fresh ones fade faster. Unknown dates (clock never set) do not decay.
+  if (decay && today != 0 && record.lastReviewedDay != 0 && today > record.lastReviewedDay) {
+    const float ageDays = static_cast<float>(today - record.lastReviewedDay);
+    const float halfLifeDays = 4.0f + 2.0f * static_cast<float>(record.intervalSessions);
+    const float retained = std::exp2(-ageDays / halfLifeDays);
+    return static_cast<uint8_t>(static_cast<float>(score) * retained + 0.5f);
+  }
+  return static_cast<uint8_t>(score);
+}
+
+uint8_t confidencePercent(const uint32_t points, const uint32_t cards) {
+  if (cards == 0) return 0;
+  const uint32_t percent = (points + cards / 2) / cards;
+  return static_cast<uint8_t>(std::min<uint32_t>(100, percent));
 }
 
 DeckSummary summarizeDeck(const std::string& path) {
@@ -686,6 +798,7 @@ DeckSummary summarizeDeck(const std::string& path) {
       ++summary.newCards;
     } else {
       ++summary.reviewedCards;
+      summary.confidencePoints += cardConfidence(*record);
       if (record->dueSession <= deck.sessionCount) {
         ++summary.dueCards;
       }
@@ -709,6 +822,7 @@ DeckSummary summarizeDeck(const std::string& path) {
   if (deck.totalReviews > 0) {
     summary.retentionPermille = clampU16((successful * 1000UL) / deck.totalReviews);
   }
+  summary.confidencePercent = confidencePercent(summary.confidencePoints, summary.totalCards);
   summary.valid = true;
   return summary;
 }
@@ -795,6 +909,7 @@ void applyRating(Deck& deck, const Card& card, Rating rating) {
   record.intervalSessions = clampU16(interval);
   record.dueSession = clampU16(static_cast<uint32_t>(deck.sessionCount) + interval);
   record.lastReviewedSession = deck.sessionCount;
+  record.lastReviewedDay = currentDay();
   deck.lastStudiedSession = deck.sessionCount;
 }
 

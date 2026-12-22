@@ -158,7 +158,7 @@ std::string serializeControls(const Controls& controls) {
   out.push_back(static_cast<char>(controls.orientation));
   out.push_back(static_cast<char>(kSlotsPerAction));
   out.push_back(static_cast<char>(kActionCount));
-  out.push_back(0);
+  out.push_back(static_cast<char>(controls.decayEnabled ? 0 : 1));  // bit 0 set = decay switched off
   for (int action = 0; action < kActionCount; ++action) {
     for (const Binding& slot : controls.slots[action]) {
       out.push_back(static_cast<char>(slot.button));
@@ -176,6 +176,7 @@ bool parseControls(const uint8_t* data, const size_t length, Controls& out) {
 
   Controls parsed;
   parsed.orientation = data[4] < kOrientationCount ? data[4] : 0;
+  parsed.decayEnabled = (data[7] & 1) == 0;
   size_t offset = kHeaderBytes;
   for (int action = 0; action < kActionCount; ++action) {
     for (Binding& slot : parsed.slots[action]) {
@@ -207,6 +208,12 @@ bool loadControls(Controls& out) {
   file.close();
   if (read <= 0) return false;
   return parseControls(buffer, static_cast<size_t>(read), out);
+}
+
+void applySavedDecayPreference() {
+  Controls controls;
+  loadControls(controls);
+  setConfidenceDecayEnabled(controls.decayEnabled);
 }
 
 bool saveControls(const Controls& controls) {

@@ -54,6 +54,7 @@
 #include "activities/boot_sleep/ImageFolderIndex.h"
 #include "components/HeaderDate.h"
 #include "html/FilesPageHtml.generated.h"
+#include "flashcards/FlashcardControls.h"
 #include "flashcards/FlashcardDeck.h"
 #include "html/FlashcardsPageHtml.generated.h"
 #include "html/FontsPageHtml.generated.h"
@@ -421,6 +422,7 @@ void addFlashcardSummaryJson(JsonDocument& doc, const flashcards::DeckSummary& s
   doc["totalSessions"] = summary.totalSessions;
   doc["lastStudiedSession"] = summary.lastStudiedSession;
   doc["retentionPermille"] = summary.retentionPermille;
+  doc["confidencePercent"] = summary.confidencePercent;
   if (!summary.error.empty()) {
     doc["error"] = summary.error;
   }
@@ -2713,6 +2715,7 @@ void CrossPointWebServer::handleFlashcardsPage() const {
 
 void CrossPointWebServer::handleFlashcardDecks() const {
   flashcards::ensureDirectories();
+  flashcards::applySavedDecayPreference();
 
   server->setContentLength(CONTENT_LENGTH_UNKNOWN);
   server->send(200, "application/json", "");
@@ -2747,6 +2750,7 @@ void CrossPointWebServer::handleFlashcardDecks() const {
 }
 
 void CrossPointWebServer::handleFlashcardDeckDetail() const {
+  flashcards::applySavedDecayPreference();
   const String path = normalizeFlashcardDeckPathArg(server.get());
   if (path.isEmpty()) {
     server->send(400, "application/json", "{\"error\":\"Invalid deck path\"}");
@@ -2789,6 +2793,7 @@ void CrossPointWebServer::handleFlashcardDeckDetail() const {
         doc["easePermille"] = record->easePermille;
         doc["dueSession"] = record->dueSession;
         doc["lastReviewedSession"] = record->lastReviewedSession;
+        doc["lastReviewedDay"] = record->lastReviewedDay;
         doc["lastRating"] = record->lastRating;
         doc["againCount"] = record->againCount;
         doc["hardCount"] = record->hardCount;
@@ -2875,6 +2880,7 @@ void CrossPointWebServer::handleFlashcardExport() const {
       doc["easePermille"] = record.easePermille;
       doc["dueSession"] = record.dueSession;
       doc["lastReviewedSession"] = record.lastReviewedSession;
+      doc["lastReviewedDay"] = record.lastReviewedDay;
       doc["lastRating"] = record.lastRating;
       doc["againCount"] = record.againCount;
       doc["hardCount"] = record.hardCount;
@@ -2982,6 +2988,7 @@ void CrossPointWebServer::handleFlashcardImport() {
       local.easePermille = importedRecord["easePermille"] | 2500;
       local.dueSession = importedRecord["dueSession"] | 0;
       local.lastReviewedSession = importedLastReviewed;
+      local.lastReviewedDay = importedRecord["lastReviewedDay"] | 0;
       local.lastRating = importedRecord["lastRating"] | 0;
       local.againCount = importedRecord["againCount"] | 0;
       local.hardCount = importedRecord["hardCount"] | 0;

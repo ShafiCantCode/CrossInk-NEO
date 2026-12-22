@@ -16,14 +16,11 @@ namespace {
 
 constexpr int kVisibleStudyLines = 8;
 
-std::string countLabel(const flashcards::DeckSummary& deck) {
-  char label[48];
-  snprintf(label, sizeof(label), tr(STR_FLASHCARD_DECK_COUNTS_FORMAT), deck.dueCards, deck.newCards);
-  return label;
-}
-
 constexpr unsigned long kCaptureTimeoutMs = 10000;
-constexpr int kSettingsRowCount = 1 + flashcards::kActionCount + 1;  // orientation, actions, reset
+// A folder percentage covers at most this many decks, to keep opening the list quick.
+constexpr size_t kMaxConfidenceDecks = 32;
+constexpr int kSettingsRowCount = 2 + flashcards::kActionCount + 1;  // orientation, decay, actions, reset
+constexpr int kFirstActionRow = 2;
 
 GfxRenderer::Orientation toRendererOrientation(const uint8_t orientation) {
   switch (orientation) {
@@ -120,6 +117,7 @@ std::string progressLabel(int current, int total) {
 void FlashcardActivity::onEnter() {
   Activity::onEnter();
   flashcards::loadControls(controls);
+  flashcards::setConfidenceDecayEnabled(controls.decayEnabled);
   holdMask = 0;
   renderer.setOrientation(toRendererOrientation(controls.orientation));
   mappedInput.setMenuMode(true);
@@ -144,6 +142,28 @@ int FlashcardActivity::hintsHeight() const {
   return renderer.getLineHeight(SMALL_FONT_ID) * 2 + 12;
 }
 
+uint8_t FlashcardActivity::folderConfidence(const std::string& folderPath) {
+  uint32_t points = 0;
+  uint32_t cards = 0;
+  size_t counted = 0;
+  for (const std::string& deckPath : flashcards::scanDeckFilesIn(folderPath, true)) {
+    if (counted++ >= kMaxConfidenceDecks) break;
+    auto cached = confidenceCache.find(deckPath);
+    if (cached == confidenceCache.end()) {
+      const flashcards::DeckSummary summary = flashcards::summarizeDeck(deckPath);
+      ConfidenceTotals totals;
+      if (summary.valid) {
+        totals.points = summary.confidencePoints;
+        totals.cards = summary.totalCards;
+      }
+      cached = confidenceCache.emplace(deckPath, totals).first;
+    }
+    points += cached->second.points;
+    cards += cached->second.cards;
+  }
+  return flashcards::confidencePercent(points, cards);
+}
+
 void FlashcardActivity::loadDeckList() {
   flashcards::ensureDirectories();
   // Release any decks held for studying before the list is rebuilt.
@@ -152,8 +172,16 @@ void FlashcardActivity::loadDeckList() {
   entries.clear();
   for (flashcards::DirEntry& dirEntry : flashcards::scanDirectory(browseDir)) {
     BrowseEntry item;
-    if (!dirEntry.isFolder) {
+    if (dirEntry.isFolder) {
+      item.folderConfidence = folderConfidence(dirEntry.path);
+    } else {
       item.summary = flashcards::summarizeDeck(dirEntry.path);
+      ConfidenceTotals totals;
+      if (item.summary.valid) {
+        totals.points = item.summary.confidencePoints;
+        totals.cards = item.summary.totalCards;
+      }
+      confidenceCache[dirEntry.path] = totals;
     }
     item.entry = std::move(dirEntry);
     entries.push_back(std::move(item));
@@ -180,6 +208,9 @@ void FlashcardActivity::startStudy(const std::string& path, bool isFolder) {
   } else {
     paths.push_back(path);
   }
+
+  // Reviewing changes these decks' progress, so their cached confidence is out of date.
+  for (const std::string& deckPath : paths) confidenceCache.erase(deckPath);
 
   if (paths.empty()) {
     screen = Screen::Error;
@@ -405,14 +436,22 @@ void FlashcardActivity::activateSettingsRow() {
     flashcards::saveControls(controls);
     applyOrientation();
     notice.clear();
-  } else if (settingsIndex <= flashcards::kActionCount) {
-    captureAction = static_cast<flashcards::Action>(settingsIndex - 1);
+  } else if (settingsIndex == 1) {
+    controls.decayEnabled = !controls.decayEnabled;
+    flashcards::saveControls(controls);
+    flashcards::setConfidenceDecayEnabled(controls.decayEnabled);
+    confidenceCache.clear();  // cached folder totals were computed with the old setting
+    notice.clear();
+  } else if (settingsIndex < kFirstActionRow + flashcards::kActionCount) {
+    captureAction = static_cast<flashcards::Action>(settingsIndex - kFirstActionRow);
     captureStartedAt = millis();
     screen = Screen::Capture;
   } else {
     const uint8_t orientation = controls.orientation;
+    const bool decayEnabled = controls.decayEnabled;
     controls = flashcards::defaultControls();
     controls.orientation = orientation;
+    controls.decayEnabled = decayEnabled;
     flashcards::saveControls(controls);
     notice = tr(STR_FLASHCARD_CONTROLS_RESET);
   }
@@ -615,10 +654,11 @@ void FlashcardActivity::drawDeckSelect() {
           return std::string(folderText);
         }
         if (!item.summary.valid) return item.summary.error;
-        char countText[24];
-        snprintf(countText, sizeof(countText), tr(STR_FLASHCARD_CARD_COUNT_FORMAT),
-                 static_cast<unsigned>(item.summary.totalCards));
-        return std::string(countText);
+        char detailText[64];
+        snprintf(detailText, sizeof(detailText), tr(STR_FLASHCARD_DECK_DETAIL_FORMAT),
+                 static_cast<unsigned>(item.summary.totalCards), static_cast<unsigned>(item.summary.dueCards),
+                 static_cast<unsigned>(item.summary.newCards));
+        return std::string(detailText);
       },
       [this](int index) {
         if (isSettingsRow(index)) return UIIcon::Settings;
@@ -627,7 +667,11 @@ void FlashcardActivity::drawDeckSelect() {
       [this](int index) {
         if (isSettingsRow(index)) return std::string();
         const BrowseEntry& item = entries[index];
-        return (!item.entry.isFolder && item.summary.valid) ? countLabel(item.summary) : std::string();
+        if (!item.entry.isFolder && !item.summary.valid) return std::string();
+        char confidenceText[16];
+        snprintf(confidenceText, sizeof(confidenceText), tr(STR_FLASHCARD_CONFIDENCE_FORMAT),
+                 static_cast<unsigned>(item.entry.isFolder ? item.folderConfidence : item.summary.confidencePercent));
+        return std::string(confidenceText);
       },
       false,
       [this](int index) {
@@ -771,16 +815,21 @@ void FlashcardActivity::drawSettings() {
       renderer, Rect{0, listTop, pageWidth, listHeight}, kSettingsRowCount, settingsIndex,
       [this](int index) {
         if (index == 0) return std::string(tr(STR_ORIENTATION));
-        if (index <= flashcards::kActionCount) {
-          return std::string(actionName(static_cast<flashcards::Action>(index - 1)));
+        if (index == 1) return std::string(tr(STR_FLASHCARD_DECAY));
+        if (index < kFirstActionRow + flashcards::kActionCount) {
+          return std::string(actionName(static_cast<flashcards::Action>(index - kFirstActionRow)));
         }
         return std::string(tr(STR_FLASHCARD_RESET_CONTROLS));
       },
       nullptr, nullptr,
       [this](int index) {
         if (index == 0) return std::string(orientationName(controls.orientation));
-        if (index <= flashcards::kActionCount) {
-          return actionBindingsText(controls, static_cast<flashcards::Action>(index - 1));
+        if (index == 1) {
+          if (!controls.decayEnabled) return std::string(tr(STR_OFF));
+          return std::string(flashcards::currentDay() == 0 ? tr(STR_FLASHCARD_DECAY_NO_CLOCK) : tr(STR_ON));
+        }
+        if (index < kFirstActionRow + flashcards::kActionCount) {
+          return actionBindingsText(controls, static_cast<flashcards::Action>(index - kFirstActionRow));
         }
         return std::string();
       },

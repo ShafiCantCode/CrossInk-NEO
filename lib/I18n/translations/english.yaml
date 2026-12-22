@@ -1114,3 +1114,7 @@ STR_FLASHCARD_CAPTURE_FORMAT: "Press the button for %s.\nHold it for a long pres
 STR_FLASHCARD_CAPTURE_CANCEL: "Cancels after 10 seconds without a press."
 STR_FLASHCARD_KEEP_BUTTON_FORMAT: "Keep a button for %s first"
 STR_FLASHCARD_CONTROLS_RESET: "Buttons reset"
+STR_FLASHCARD_CONFIDENCE_FORMAT: "%u%%"
+STR_FLASHCARD_DECK_DETAIL_FORMAT: "%u cards - %u due / %u new"
+STR_FLASHCARD_DECAY: "Confidence decay"
+STR_FLASHCARD_DECAY_NO_CLOCK: "ON (clock not set)"

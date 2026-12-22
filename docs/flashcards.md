@@ -32,6 +32,42 @@ and 300 cards loaded per session.
   Editing a deck file keeps progress for unchanged cards.
 - The e-ink full-refresh cadence follows Settings > Display > Refresh Frequency.
 
+## Confidence
+
+Every deck and folder in the list shows a confidence percentage on the right. It answers
+"how well do I know this?", counting every card in the deck:
+
+- A card you have never reviewed scores 0.
+- A card whose last answer was Again scores 20.
+- Otherwise the score starts from the card's review interval: 30 (interval 1), 45 (2),
+  55 (3), 70 (4-7), 85 (8-15) and 100 (16 or more).
+- That is then multiplied by how well the card has been answered over its whole history:
+  Good and Easy count fully, Hard counts as 40% and Again as nothing, with a floor of 20%.
+  A card you always answer Hard therefore settles around 40% however long its interval
+  grows, and it recovers as you start answering Good.
+- A deck's confidence is the average score of all its cards. A folder's confidence is the
+  average over every card in all of its decks, so bigger decks count for more.
+
+### Decay
+
+With **Confidence decay** switched on (Flashcard settings, on by default), a card's score
+fades the longer it goes without a review, so decks you have neglected drift down and show
+you what to study next. The score halves every `4 + 2 x interval` days since the card was
+last reviewed: a freshly learned card (interval 2) halves in 8 days, a card with an
+interval of 12 halves in 28 days.
+
+- It needs the device clock. The settings row says "ON (clock not set)" until the clock
+  is set (connect to Wi-Fi once); without a clock nothing decays.
+- Each card's review date is saved with your progress. Progress saved by an older version
+  has no dates, so those cards start fading from the first time you study that deck after
+  updating. Until then they do not decay.
+- Decay only changes the percentage shown, not when cards are due.
+- Switching it off shows the undecayed scores again. Nothing is lost either way.
+
+New cards pull the percentage down, so it grows as you work through a deck. The deck rows
+show "cards - due / new" underneath. Folders list at most 32 decks in their percentage.
+The web page shows the same value for each deck.
+
 ## Buttons and orientation
 
 At the bottom of the top-level deck list, **Flashcard settings** opens the controls:
@@ -41,7 +77,9 @@ At the bottom of the top-level deck list, **Flashcard settings** opens the contr
 - **Flip card, Again, Hard, Good, Easy, Back**: select one and press Confirm, then press
   the button you want. **Hold** the button to bind a long press instead of a short press.
   Waiting 10 seconds cancels.
-- **Reset buttons to default** restores the original layout.
+- **Confidence decay**: On or Off, press Confirm to toggle.
+- **Reset buttons to default** restores the original button layout (orientation and the
+  decay setting are kept).
 
 Defaults: Confirm flips and rates Good, holding Confirm rates Easy, Left/Up is Again,
 Right/Down is Hard, and Back goes back (to the deck list from a question, to the

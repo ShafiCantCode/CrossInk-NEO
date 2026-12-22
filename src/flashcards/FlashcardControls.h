@@ -35,6 +35,7 @@ struct Binding {
 struct Controls {
   Binding slots[kActionCount][kSlotsPerAction];
   uint8_t orientation = 0;
+  bool decayEnabled = true;  // confidence fades with time since the last review
 };
 
 enum class BindResult : uint8_t {
@@ -63,5 +64,8 @@ bool parseControls(const uint8_t* data, size_t length, Controls& out);
 
 bool loadControls(Controls& out);
 bool saveControls(const Controls& controls);
+// Loads the saved controls and applies their confidence-decay choice. For code that shows confidence without
+// going through the flashcard screens (the web page).
+void applySavedDecayPreference();
 
 }  // namespace flashcards

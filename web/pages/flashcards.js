@@ -70,6 +70,7 @@ async function loadDecks() {
           <span class="pill due">${deck.dueCards} due</span>
           <span class="pill new">${deck.newCards} new</span>
           <span class="pill">${retention}</span>
+          <span class="pill">${deck.confidencePercent || 0}% confident</span>
         </div>
         <div class="deck-actions">
           <a class="mini-btn" href="/api/flashcards/export?path=${encodeURIComponent(deck.path)}">Export</a>
@@ -129,6 +130,7 @@ async function loadDeckDetail(path) {
         <div class="metric"><div class="metric-value">${s.totalCards}</div><div class="metric-label">Cards</div></div>
         <div class="metric"><div class="metric-value">${s.dueCards}</div><div class="metric-label">Due</div></div>
         <div class="metric"><div class="metric-value">${s.reviewedCards}</div><div class="metric-label">Reviewed</div></div>
+        <div class="metric"><div class="metric-value">${s.confidencePercent || 0}%</div><div class="metric-label">Confidence</div></div>
         <div class="metric"><div class="metric-value">${retention}</div><div class="metric-label">Retention</div></div>
         <div class="metric"><div class="metric-value">${s.totalReviews}</div><div class="metric-label">Total reviews</div></div>
         <div class="metric"><div class="metric-value">${s.totalLapses}</div><div class="metric-label">Lapses</div></div>

@@ -45,6 +45,7 @@ struct ProgressRecord {
   uint16_t goodCount = 0;
   uint16_t easyCount = 0;
   uint8_t lastRating = 0;
+  uint16_t lastReviewedDay = 0;  // days since 1970 (0 = unknown, e.g. the clock was not set)
 };
 
 struct Deck {
@@ -84,9 +85,27 @@ struct DeckSummary {
   uint16_t totalSessions = 0;
   uint16_t lastStudiedSession = 0;
   uint16_t retentionPermille = 0;
+  // Sum of every card's confidence score (0-100, new cards score 0) and the resulting deck percentage.
+  uint32_t confidencePoints = 0;
+  uint8_t confidencePercent = 0;
   bool valid = false;
   std::string error;
 };
+
+// Today as days since 1970, or 0 when the device does not have a trustworthy clock.
+uint16_t currentDay();
+// When enabled, confidence fades with the days since a card was last reviewed.
+void setConfidenceDecayEnabled(bool enabled);
+bool confidenceDecayEnabled();
+
+// How well a card is known, 0-100, judged from its review history: new cards score 0, a card whose last answer was
+// "Again" scores low, and the score climbs as the review interval grows. With decay enabled it then fades the longer
+// the card has gone without a review.
+uint8_t cardConfidence(const ProgressRecord& record);
+// Same as cardConfidence but with the date and decay choice given explicitly.
+uint8_t cardConfidenceAt(const ProgressRecord& record, uint16_t today, bool decay);
+// Rounded percentage for `points` out of `cards` cards (each worth up to 100 points).
+uint8_t confidencePercent(uint32_t points, uint32_t cards);
 
 // One row of the deck browser: either a sub-folder or a deck file.
 struct DirEntry {

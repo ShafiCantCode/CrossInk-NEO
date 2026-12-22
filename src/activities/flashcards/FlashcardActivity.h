@@ -2,6 +2,7 @@
 
 #include <EpdFontFamily.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,12 @@ class FlashcardActivity final : public Activity {
   struct BrowseEntry {
     flashcards::DirEntry entry;
     flashcards::DeckSummary summary;  // decks only
+    uint8_t folderConfidence = 0;     // folders only
+  };
+
+  struct ConfidenceTotals {
+    uint32_t points = 0;
+    uint32_t cards = 0;
   };
 
   // One card to review: which loaded deck it belongs to and its index in that deck.
@@ -28,6 +35,8 @@ class FlashcardActivity final : public Activity {
   Screen screen = Screen::DeckSelect;
   std::string browseDir = flashcards::kDeckDirectory;
   std::vector<BrowseEntry> entries;
+  // Confidence totals per deck, so folder percentages are not recomputed every time the list is rebuilt.
+  std::map<std::string, ConfidenceTotals> confidenceCache;
   std::vector<flashcards::Deck> studyDecks;
   std::vector<StudyItem> reviewQueue;
   std::string studyPath;
@@ -67,6 +76,7 @@ class FlashcardActivity final : public Activity {
   void drawSettings();
   void drawCapture();
 
+  uint8_t folderConfidence(const std::string& folderPath);
   void loadDeckList();
   void startStudy(const std::string& path, bool isFolder);
   void rateCurrentCard(flashcards::Rating rating);
