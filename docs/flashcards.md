@@ -5,7 +5,21 @@ Study flashcard decks on the device from **Home > Flashcards**.
 ## Decks
 
 Put `.tsv` or `.csv` files in `/flashcards/` on the SD card (File Transfer, WebDAV
-or a card reader). Each line is `front<TAB>back` (TSV) or `front,back` (CSV).
+or a card reader).
+
+## Folders (sub-decks)
+
+Create folders inside `/flashcards/` (for example `/flashcards/Spanish/`) and put decks
+in them. Folders can be nested up to four levels deep.
+
+- **Press** Confirm on a folder to open it and pick a single deck.
+- **Press and hold** Confirm on a folder to study every deck inside it (including nested
+  folders) together. Cards are mixed by taking one due card from each deck in turn.
+- Progress is stored per deck, so a deck's schedule is the same whether you study it
+  alone or as part of its folder.
+- Studying a folder loads at most 16 decks. Decks that cannot be loaded (error or low
+  memory) are skipped, and the session summary says how many.
+- Folder names starting with `.` are ignored. Each line is `front<TAB>back` (TSV) or `front,back` (CSV).
 An example is in `docs/flashcards/test_deck.csv`. Limits: 512 KB per deck file
 and 300 cards loaded per session.
 

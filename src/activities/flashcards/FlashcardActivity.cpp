@@ -37,31 +37,93 @@ void FlashcardActivity::onEnter() {
 
 void FlashcardActivity::loadDeckList() {
   flashcards::ensureDirectories();
-  decks.clear();
-  for (const std::string& path : flashcards::scanDeckFiles()) {
-    decks.push_back(flashcards::summarizeDeck(path));
+  // Release any decks held for studying before the list is rebuilt.
+  std::vector<flashcards::Deck>().swap(studyDecks);
+  std::vector<StudyItem>().swap(reviewQueue);
+  entries.clear();
+  for (flashcards::DirEntry& dirEntry : flashcards::scanDirectory(browseDir)) {
+    BrowseEntry item;
+    if (!dirEntry.isFolder) {
+      item.summary = flashcards::summarizeDeck(dirEntry.path);
+    }
+    item.entry = std::move(dirEntry);
+    entries.push_back(std::move(item));
   }
-  deckIndex = std::clamp(deckIndex, 0, std::max(0, static_cast<int>(decks.size()) - 1));
+  deckIndex = std::clamp(deckIndex, 0, std::max(0, static_cast<int>(entries.size()) - 1));
   screen = Screen::DeckSelect;
   errorMessage.clear();
 }
 
-void FlashcardActivity::startSelectedDeck() {
-  if (decks.empty()) return;
+void FlashcardActivity::startStudy(const std::string& path, bool isFolder) {
+  studyPath = path;
+  studyIsFolder = isFolder;
+  skippedDecks = 0;
+  std::vector<flashcards::Deck>().swap(studyDecks);
+  std::vector<StudyItem>().swap(reviewQueue);
 
-  std::string error;
-  deck = flashcards::Deck{};
-  if (!flashcards::loadDeck(decks[deckIndex].path, deck, &error)) {
+  std::vector<std::string> paths;
+  if (isFolder) {
+    paths = flashcards::scanDeckFilesIn(path, true);
+    if (paths.size() > flashcards::kMaxFolderDecks) {
+      skippedDecks = static_cast<int>(paths.size() - flashcards::kMaxFolderDecks);
+      paths.resize(flashcards::kMaxFolderDecks);
+    }
+  } else {
+    paths.push_back(path);
+  }
+
+  if (paths.empty()) {
     screen = Screen::Error;
-    errorMessage = error;
+    errorMessage = tr(STR_FLASHCARD_NO_DECKS_IN_FOLDER);
     requestUpdate();
     return;
   }
-  flashcards::loadProgress(deck, nullptr);
-  flashcards::startSession(deck);
-  flashcards::saveProgress(deck);
 
-  reviewQueue = flashcards::buildReviewQueue(deck);
+  std::string firstError;
+  studyDecks.reserve(paths.size());
+  for (const std::string& deckPath : paths) {
+    flashcards::Deck loaded;
+    std::string error;
+    if (!flashcards::loadDeck(deckPath, loaded, &error)) {
+      ++skippedDecks;
+      if (firstError.empty()) firstError = error;
+      continue;
+    }
+    flashcards::loadProgress(loaded, nullptr);
+    flashcards::startSession(loaded);
+    flashcards::saveProgress(loaded);
+    studyDecks.push_back(std::move(loaded));
+  }
+
+  if (studyDecks.empty()) {
+    screen = Screen::Error;
+    errorMessage = firstError.empty() ? std::string(tr(STR_FLASHCARD_CANNOT_READ)) : firstError;
+    requestUpdate();
+    return;
+  }
+
+  // Interleave the decks: one due card from each deck in turn, so a folder is studied as one mixed session.
+  std::vector<std::vector<int>> perDeck;
+  perDeck.reserve(studyDecks.size());
+  size_t total = 0;
+  size_t longest = 0;
+  for (const flashcards::Deck& loaded : studyDecks) {
+    perDeck.push_back(flashcards::buildReviewQueue(loaded));
+    total += perDeck.back().size();
+    longest = std::max(longest, perDeck.back().size());
+  }
+  reviewQueue.reserve(total);
+  for (size_t round = 0; round < longest; ++round) {
+    for (size_t d = 0; d < perDeck.size(); ++d) {
+      if (round < perDeck[d].size()) {
+        StudyItem item;
+        item.deckIndex = static_cast<uint16_t>(d);
+        item.cardIndex = static_cast<uint16_t>(perDeck[d][round]);
+        reviewQueue.push_back(item);
+      }
+    }
+  }
+
   queueIndex = 0;
   againCount = 0;
   hardCount = 0;
@@ -76,9 +138,11 @@ void FlashcardActivity::startSelectedDeck() {
 
 bool FlashcardActivity::loadCurrentCard(flashcards::Card& card, std::string* error) const {
   if (queueIndex < 0 || queueIndex >= static_cast<int>(reviewQueue.size())) return false;
-  const int cardIndex = reviewQueue[queueIndex];
-  if (cardIndex < 0 || cardIndex >= static_cast<int>(deck.cardRefs.size())) return false;
-  return flashcards::loadCard(deck, static_cast<size_t>(cardIndex), card, error);
+  const StudyItem& item = reviewQueue[queueIndex];
+  if (item.deckIndex >= studyDecks.size()) return false;
+  const flashcards::Deck& source = studyDecks[item.deckIndex];
+  if (item.cardIndex >= source.cardRefs.size()) return false;
+  return flashcards::loadCard(source, item.cardIndex, card, error);
 }
 
 void FlashcardActivity::rateCurrentCard(flashcards::Rating rating) {
@@ -91,8 +155,9 @@ void FlashcardActivity::rateCurrentCard(flashcards::Rating rating) {
     return;
   }
 
-  flashcards::applyRating(deck, card, rating);
-  flashcards::saveProgress(deck);
+  flashcards::Deck& owner = studyDecks[reviewQueue[queueIndex].deckIndex];
+  flashcards::applyRating(owner, card, rating);
+  flashcards::saveProgress(owner);
 
   switch (rating) {
     case flashcards::Rating::Again:
@@ -144,20 +209,46 @@ void FlashcardActivity::finishSession() {
 void FlashcardActivity::loop() {
   if (screen == Screen::DeckSelect) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      onGoHome();
+      if (browseDir != flashcards::kDeckDirectory) {
+        browseDir = flashcards::parentDirectory(browseDir);
+        deckIndex = 0;
+        loadDeckList();
+        requestUpdate();
+      } else {
+        onGoHome();
+      }
       return;
     }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      startSelectedDeck();
+
+    const bool hasSelection = !entries.empty() && deckIndex >= 0 && deckIndex < static_cast<int>(entries.size());
+    if (hasSelection && entries[deckIndex].entry.isFolder &&
+        mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
+        mappedInput.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration()) {
+      // Press and hold on a folder: study every deck inside it together.
+      mappedInput.suppressNextConfirmRelease();
+      startStudy(entries[deckIndex].entry.path, true);
       return;
     }
-    if (!decks.empty()) {
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && hasSelection) {
+      const flashcards::DirEntry& selected = entries[deckIndex].entry;
+      if (selected.isFolder) {
+        browseDir = selected.path;
+        deckIndex = 0;
+        loadDeckList();
+        requestUpdate();
+      } else {
+        startStudy(selected.path, false);
+      }
+      return;
+    }
+    if (!entries.empty()) {
       buttonNavigator.onNextRelease([this] {
-        deckIndex = ButtonNavigator::nextIndex(deckIndex, static_cast<int>(decks.size()));
+        deckIndex = ButtonNavigator::nextIndex(deckIndex, static_cast<int>(entries.size()));
         requestUpdate();
       });
       buttonNavigator.onPreviousRelease([this] {
-        deckIndex = ButtonNavigator::previousIndex(deckIndex, static_cast<int>(decks.size()));
+        deckIndex = ButtonNavigator::previousIndex(deckIndex, static_cast<int>(entries.size()));
         requestUpdate();
       });
     }
@@ -215,7 +306,7 @@ void FlashcardActivity::loop() {
       requestUpdate();
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (screen == Screen::Stats && !reviewQueue.empty()) {
-        startSelectedDeck();
+        startStudy(studyPath, studyIsFolder);
       } else {
         loadDeckList();
       }
@@ -250,33 +341,49 @@ void FlashcardActivity::drawDeckSelect() {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int pageWidth = renderer.getScreenWidth();
   const int pageHeight = renderer.getScreenHeight();
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_FLASHCARDS));
+  const bool atRoot = browseDir == flashcards::kDeckDirectory;
+  const std::string headerTitle = atRoot ? std::string(tr(STR_FLASHCARDS)) : flashcards::folderDisplayName(browseDir);
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, headerTitle.c_str());
 
   const int listTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
   const int listHeight = pageHeight - listTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
 
-  if (decks.empty()) {
+  if (entries.empty()) {
     char addDecksHint[160];
-    snprintf(addDecksHint, sizeof(addDecksHint), tr(STR_FLASHCARD_ADD_DECKS_FORMAT), flashcards::kDeckDirectory);
+    snprintf(addDecksHint, sizeof(addDecksHint), tr(STR_FLASHCARD_ADD_DECKS_FORMAT), browseDir.c_str());
     drawWrappedCentered(addDecksHint, pageHeight / 2 - 20, pageWidth - 60, 4, UI_10_FONT_ID);
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     return;
   }
 
-  GUI.drawList(renderer, Rect{0, listTop, pageWidth, listHeight}, static_cast<int>(decks.size()), deckIndex,
-               [this](int index) { return decks[index].title; },
-               [this](int index) {
-                 if (!decks[index].valid) return decks[index].error;
-                 char countText[24];
-                 snprintf(countText, sizeof(countText), tr(STR_FLASHCARD_CARD_COUNT_FORMAT), decks[index].totalCards);
-                 return std::string(countText);
-               },
-               [](int) { return Book; },
-               [this](int index) { return decks[index].valid ? countLabel(decks[index]) : ""; }, false,
-               [this](int index) { return !decks[index].valid; });
+  GUI.drawList(
+      renderer, Rect{0, listTop, pageWidth, listHeight}, static_cast<int>(entries.size()), deckIndex,
+      [this](int index) { return entries[index].entry.name; },
+      [this](int index) {
+        const BrowseEntry& item = entries[index];
+        if (item.entry.isFolder) {
+          char folderText[64];
+          snprintf(folderText, sizeof(folderText), tr(STR_FLASHCARD_FOLDER_DECKS_FORMAT),
+                   static_cast<unsigned>(item.entry.deckCount));
+          return std::string(folderText);
+        }
+        if (!item.summary.valid) return item.summary.error;
+        char countText[24];
+        snprintf(countText, sizeof(countText), tr(STR_FLASHCARD_CARD_COUNT_FORMAT),
+                 static_cast<unsigned>(item.summary.totalCards));
+        return std::string(countText);
+      },
+      [this](int index) { return entries[index].entry.isFolder ? Folder : Book; },
+      [this](int index) {
+        const BrowseEntry& item = entries[index];
+        return (!item.entry.isFolder && item.summary.valid) ? countLabel(item.summary) : std::string();
+      },
+      false, [this](int index) { return !entries[index].entry.isFolder && !entries[index].summary.valid; });
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_FLASHCARD_STUDY), tr(STR_FLASHCARD_UP), tr(STR_FLASHCARD_DOWN));
+  const bool folderSelected = entries[deckIndex].entry.isFolder;
+  const char* confirmLabel = folderSelected ? tr(STR_FLASHCARD_OPEN) : tr(STR_FLASHCARD_STUDY);
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabel, tr(STR_FLASHCARD_UP), tr(STR_FLASHCARD_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
@@ -292,7 +399,8 @@ void FlashcardActivity::drawStudyCard(bool showingBack) {
   }
 
   const std::string subtitle = progressLabel(queueIndex + 1, static_cast<int>(reviewQueue.size()));
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, deck.title.c_str(),
+  const std::string& cardDeckTitle = studyDecks[reviewQueue[queueIndex].deckIndex].title;
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, cardDeckTitle.c_str(),
                  subtitle.c_str());
 
   const int labelY = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing + 8;
@@ -307,9 +415,11 @@ void FlashcardActivity::drawStudyCard(bool showingBack) {
   drawWrappedCentered(text, contentY, pageWidth - 50, maxLines, fontId, showingBack ? EpdFontFamily::REGULAR
                                                                                    : EpdFontFamily::BOLD);
 
-  const auto labels = showingBack ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_FLASHCARD_GOOD_EASY), tr(STR_FLASHCARD_AGAIN),
-                                                          tr(STR_FLASHCARD_HARD))
-                                  : mappedInput.mapLabels(tr(STR_FLASHCARD_DECKS), tr(STR_FLASHCARD_FLIP), "", "");
+  const auto labels =
+      showingBack
+          ? mappedInput.mapLabels(tr(STR_BACK), tr(STR_FLASHCARD_GOOD_EASY), tr(STR_FLASHCARD_AGAIN),
+                                  tr(STR_FLASHCARD_HARD))
+          : mappedInput.mapLabels(tr(STR_FLASHCARD_DECKS), tr(STR_FLASHCARD_FLIP), "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
@@ -328,8 +438,14 @@ void FlashcardActivity::drawStats() {
              static_cast<int>(reviewQueue.size()), againCount, hardCount, goodCount, easyCount);
     drawWrappedCentered(stats, pageHeight / 2 - 45, pageWidth - 60, 4, UI_10_FONT_ID);
   }
+  if (skippedDecks > 0) {
+    char skipped[64];
+    snprintf(skipped, sizeof(skipped), tr(STR_FLASHCARD_SKIPPED_DECKS_FORMAT), skippedDecks);
+    drawWrappedCentered(skipped, pageHeight / 2 + 70, pageWidth - 60, 2, SMALL_FONT_ID);
+  }
 
-  const auto labels = mappedInput.mapLabels(tr(STR_FLASHCARD_DECKS), reviewQueue.empty() ? "" : tr(STR_FLASHCARD_AGAIN), "", "");
+  const auto labels =
+      mappedInput.mapLabels(tr(STR_FLASHCARD_DECKS), reviewQueue.empty() ? "" : tr(STR_FLASHCARD_AGAIN), "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 

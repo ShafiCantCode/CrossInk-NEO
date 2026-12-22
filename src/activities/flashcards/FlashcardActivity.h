@@ -12,11 +12,26 @@
 class FlashcardActivity final : public Activity {
   enum class Screen { DeckSelect, CardFront, CardBack, Stats, Error };
 
+  struct BrowseEntry {
+    flashcards::DirEntry entry;
+    flashcards::DeckSummary summary;  // decks only
+  };
+
+  // One card to review: which loaded deck it belongs to and its index in that deck.
+  struct StudyItem {
+    uint16_t deckIndex = 0;
+    uint16_t cardIndex = 0;
+  };
+
   ButtonNavigator buttonNavigator;
   Screen screen = Screen::DeckSelect;
-  std::vector<flashcards::DeckSummary> decks;
-  flashcards::Deck deck;
-  std::vector<int> reviewQueue;
+  std::string browseDir = flashcards::kDeckDirectory;
+  std::vector<BrowseEntry> entries;
+  std::vector<flashcards::Deck> studyDecks;
+  std::vector<StudyItem> reviewQueue;
+  std::string studyPath;
+  bool studyIsFolder = false;
+  int skippedDecks = 0;
   int deckIndex = 0;
   int queueIndex = 0;
   int againCount = 0;
@@ -29,7 +44,7 @@ class FlashcardActivity final : public Activity {
   std::string errorMessage;
 
   void loadDeckList();
-  void startSelectedDeck();
+  void startStudy(const std::string& path, bool isFolder);
   void rateCurrentCard(flashcards::Rating rating);
   void markReviewedCardForRefreshCycle();
   void displayWithRefreshPolicy();

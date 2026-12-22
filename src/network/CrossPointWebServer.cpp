@@ -371,11 +371,9 @@ String normalizeWebPath(const String& inputPath) {
 // --- Flashcard helpers ---
 constexpr size_t FLASHCARD_IMPORT_MAX_BYTES = 48U * 1024U;
 
-// A deck is a .tsv/.csv file directly inside the flashcards deck folder.
+// A deck is a .tsv/.csv file inside the flashcards deck folder or one of its sub-folders.
 bool isFlashcardDeckFilePath(const String& path) {
-  const String prefix = String(flashcards::kDeckDirectory) + "/";
-  if (!path.startsWith(prefix) || path.length() <= prefix.length()) return false;
-  if (path.indexOf('/', prefix.length()) != -1) return false;
+  if (!flashcards::isPathInDeckDirectory(path.c_str())) return false;
   return FsHelpers::checkFileExtension(path, ".tsv") || FsHelpers::checkFileExtension(path, ".csv");
 }
 
@@ -385,13 +383,14 @@ String normalizeFlashcardDeckPathArg(WebServer* server) {
   return isFlashcardDeckFilePath(path) ? path : "";
 }
 
-String flashcardDeckPathForName(const String& rawName, const char* fallbackExt = ".tsv") {
+String flashcardDeckPathForName(const String& rawName, const char* fallbackExt = ".tsv",
+                                const String& directory = flashcards::kDeckDirectory) {
   String name = StringUtils::sanitizeFilename(rawName.c_str()).c_str();
   if (name.isEmpty()) return "";
   if (!FsHelpers::checkFileExtension(name, ".tsv") && !FsHelpers::checkFileExtension(name, ".csv")) {
     name += fallbackExt;
   }
-  String path = flashcards::kDeckDirectory;
+  String path = directory;
   path += "/";
   path += name;
   return isFlashcardDeckFilePath(path) ? path : "";
@@ -3078,7 +3077,9 @@ void CrossPointWebServer::handleFlashcardRename() {
   }
 
   const char* fallbackExt = FsHelpers::checkFileExtension(oldPath, ".csv") ? ".csv" : ".tsv";
-  const String newPath = flashcardDeckPathForName(doc["name"] | "", fallbackExt);
+  // Keep the deck in the folder it is already in.
+  const String directory = oldPath.substring(0, oldPath.lastIndexOf('/'));
+  const String newPath = flashcardDeckPathForName(doc["name"] | "", fallbackExt, directory);
   if (newPath.isEmpty()) {
     server->send(400, "application/json", "{\"error\":\"Invalid deck name\"}");
     return;

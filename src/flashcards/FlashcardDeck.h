@@ -9,6 +9,8 @@ namespace flashcards {
 
 constexpr const char* kDeckDirectory = "/flashcards";
 constexpr const char* kProgressDirectory = "/.crosspoint/flashcards/progress";
+constexpr int kMaxFolderDepth = 4;
+constexpr size_t kMaxFolderDecks = 16;
 constexpr size_t kMaxDeckFileBytes = 512U * 1024U;
 constexpr size_t kMaxLoadedCards = 300;
 constexpr size_t kMaxFrontBytes = 512;
@@ -86,8 +88,25 @@ struct DeckSummary {
   std::string error;
 };
 
+// One row of the deck browser: either a sub-folder or a deck file.
+struct DirEntry {
+  std::string path;
+  std::string name;
+  bool isFolder = false;
+  uint16_t deckCount = 0;  // folders only: decks inside, including nested folders
+};
+
 void ensureDirectories();
+// Every deck under the deck directory, including decks inside sub-folders.
 std::vector<std::string> scanDeckFiles();
+// Deck files inside `dir`, optionally including nested folders.
+std::vector<std::string> scanDeckFilesIn(const std::string& dir, bool recursive);
+// Sub-folders first, then deck files, each group sorted by name.
+std::vector<DirEntry> scanDirectory(const std::string& dir);
+std::string parentDirectory(const std::string& dir);
+std::string folderDisplayName(const std::string& dir);
+// True for a path under the deck directory that contains no relative segments.
+bool isPathInDeckDirectory(const std::string& path);
 std::string deckDisplayName(const std::string& path);
 std::string progressPathForDeck(const std::string& path);
 bool loadDeck(const std::string& path, Deck& deck, std::string* error = nullptr);

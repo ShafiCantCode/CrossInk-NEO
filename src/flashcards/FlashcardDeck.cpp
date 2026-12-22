@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -202,7 +203,12 @@ uint16_t clampU16(uint32_t value) {
 }
 
 std::string sanitizedDeckKey(const std::string& path) {
-  const std::string stem = withoutExtension(basename(path));
+  // Decks directly in the deck directory keep their original key so existing progress still matches.
+  // Decks in sub-folders use the relative path plus a hash, so equal names in different folders stay separate.
+  const std::string root = std::string(kDeckDirectory) + "/";
+  const bool nested = path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
+                      path.find('/', root.size()) != std::string::npos;
+  const std::string stem = nested ? withoutExtension(path.substr(root.size())) : withoutExtension(basename(path));
   std::string out;
   out.reserve(stem.size());
   for (char c : stem) {
@@ -214,6 +220,10 @@ std::string sanitizedDeckKey(const std::string& path) {
     }
   }
   while (!out.empty() && out.back() == '_') out.pop_back();
+  if (nested) {
+    if (out.size() > 40) out.resize(40);
+    return (out.empty() ? std::string("deck") : out) + "_" + std::to_string(hashString(path));
+  }
   if (!out.empty()) return out;
   return "deck_" + std::to_string(hashString(path));
 }
@@ -263,31 +273,119 @@ void ensureDirectories() {
   Storage.mkdir(kProgressDirectory, true);
 }
 
-std::vector<std::string> scanDeckFiles() {
-  ensureDirectories();
-  std::vector<std::string> decks;
-  HalFile dir = Storage.open(kDeckDirectory, O_RDONLY);
-  if (!dir || !dir.isDirectory()) return decks;
+namespace {
 
+bool isHiddenName(const std::string& name) { return name.empty() || name[0] == '.'; }
+
+void scanDeckFilesInto(const std::string& dir, bool recursive, int depth, std::vector<std::string>& out) {
+  HalFile handle = Storage.open(dir.c_str(), O_RDONLY);
+  if (!handle || !handle.isDirectory()) return;
+
+  std::vector<std::string> subFolders;
   while (true) {
-    HalFile entry = dir.openNextFile();
+    HalFile entry = handle.openNextFile();
     if (!entry) break;
-    if (!entry.isDirectory()) {
-      char name[160] = {};
-      entry.getName(name, sizeof(name));
-      std::string path = name;
-      if (!path.empty() && path[0] != '/') {
-        path = std::string(kDeckDirectory) + "/" + path;
-      }
-      if (hasSuffixIgnoreCase(path, ".tsv") || hasSuffixIgnoreCase(path, ".csv")) {
-        decks.push_back(path);
-      }
-    }
+    char raw[160] = {};
+    entry.getName(raw, sizeof(raw));
+    const bool isDir = entry.isDirectory();
     entry.close();
+
+    std::string name = raw;
+    const size_t slash = name.find_last_of('/');
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    if (isHiddenName(name)) continue;
+
+    const std::string path = dir + "/" + name;
+    if (isDir) {
+      if (recursive && depth < kMaxFolderDepth) subFolders.push_back(path);
+    } else if (hasSuffixIgnoreCase(path, ".tsv") || hasSuffixIgnoreCase(path, ".csv")) {
+      out.push_back(path);
+    }
   }
-  dir.close();
+  handle.close();
+
+  std::sort(subFolders.begin(), subFolders.end());
+  for (const std::string& folder : subFolders) {
+    scanDeckFilesInto(folder, true, depth + 1, out);
+  }
+}
+
+}  // namespace
+
+std::vector<std::string> scanDeckFilesIn(const std::string& dir, bool recursive) {
+  std::vector<std::string> decks;
+  scanDeckFilesInto(dir, recursive, 0, decks);
   std::sort(decks.begin(), decks.end());
   return decks;
+}
+
+std::vector<std::string> scanDeckFiles() {
+  ensureDirectories();
+  return scanDeckFilesIn(kDeckDirectory, true);
+}
+
+std::vector<DirEntry> scanDirectory(const std::string& dir) {
+  ensureDirectories();
+  std::vector<DirEntry> folders;
+  std::vector<DirEntry> decks;
+
+  HalFile handle = Storage.open(dir.c_str(), O_RDONLY);
+  if (handle && handle.isDirectory()) {
+    while (true) {
+      HalFile entry = handle.openNextFile();
+      if (!entry) break;
+      char raw[160] = {};
+      entry.getName(raw, sizeof(raw));
+      const bool isDir = entry.isDirectory();
+      entry.close();
+
+      std::string name = raw;
+      const size_t slash = name.find_last_of('/');
+      if (slash != std::string::npos) name = name.substr(slash + 1);
+      if (isHiddenName(name)) continue;
+
+      DirEntry item;
+      item.path = dir + "/" + name;
+      if (isDir) {
+        item.isFolder = true;
+        item.name = name;
+        folders.push_back(std::move(item));
+      } else if (hasSuffixIgnoreCase(name, ".tsv") || hasSuffixIgnoreCase(name, ".csv")) {
+        item.name = withoutExtension(name);
+        decks.push_back(std::move(item));
+      }
+    }
+    handle.close();
+  }
+
+  const auto byName = [](const DirEntry& a, const DirEntry& b) { return a.name < b.name; };
+  std::sort(folders.begin(), folders.end(), byName);
+  std::sort(decks.begin(), decks.end(), byName);
+
+  for (DirEntry& folder : folders) {
+    folder.deckCount = clampU16(scanDeckFilesIn(folder.path, true).size());
+  }
+
+  std::vector<DirEntry> result = std::move(folders);
+  result.insert(result.end(), std::make_move_iterator(decks.begin()), std::make_move_iterator(decks.end()));
+  return result;
+}
+
+std::string parentDirectory(const std::string& dir) {
+  const std::string root = kDeckDirectory;
+  if (dir.size() <= root.size()) return root;
+  const size_t slash = dir.find_last_of('/');
+  if (slash == std::string::npos || slash < root.size()) return root;
+  return dir.substr(0, slash);
+}
+
+std::string folderDisplayName(const std::string& dir) { return basename(dir); }
+
+bool isPathInDeckDirectory(const std::string& path) {
+  const std::string prefix = std::string(kDeckDirectory) + "/";
+  if (path.size() <= prefix.size() || path.compare(0, prefix.size(), prefix) != 0) return false;
+  if (path.find("//") != std::string::npos || path.find("..") != std::string::npos) return false;
+  return path.back() != '/';
 }
 
 std::string deckDisplayName(const std::string& path) { return withoutExtension(basename(path)); }
@@ -457,7 +555,8 @@ bool loadProgress(Deck& deck, std::string* error) {
 
   const uint16_t count = std::min<uint16_t>(headerPrefix.recordCount, static_cast<uint16_t>(kMaxLoadedCards));
   const size_t progressCapacity = std::max<size_t>(count, std::min(deck.cardRefs.size(), kMaxLoadedCards));
-  const size_t expectedStateBytes = (deck.cardRefs.size() * sizeof(CardRef)) + (progressCapacity * sizeof(ProgressRecord));
+  const size_t expectedStateBytes =
+      (deck.cardRefs.size() * sizeof(CardRef)) + (progressCapacity * sizeof(ProgressRecord));
   if (!hasHeapForDeckState(expectedStateBytes)) {
     file.close();
     setError(error, "Not enough memory for deck progress");
