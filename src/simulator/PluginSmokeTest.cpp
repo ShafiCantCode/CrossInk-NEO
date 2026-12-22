@@ -140,7 +140,7 @@ struct PluginCatalogSmokeTest {
         RenderLock lock;
         home.hasReadingStats = home.hasBookmarks = true;
         home.selectorIndex = 0;
-        require(home.getMenuItemCount() == 7, "OPDS still occupies a Home row");
+        require(home.getMenuItemCount() == 8, "OPDS still occupies a Home row");  // incl. Flashcards
       }
       capture(home, "home-all-actions");
 #if CROSSINK_APP_CAP_TOUCH
@@ -369,7 +369,8 @@ struct PluginCatalogSmokeTest {
       {
         RenderLock lock;
         require(home.hasPlugins, "Home lost Plugins");
-        require(home.getMenuItemCount() == 5, "Home menu count lost an action");
+        // The cover-grid layout has no Flashcards entry; the list layouts do.
+        require(home.getMenuItemCount() == (home.coverGridUi ? 5 : 6), "Home menu count lost an action");
       }
       capture(home, ("home-theme-" + std::to_string(homePass / 2)).c_str());
       if (homePass % 2 == 0 || !mappedInputManager.hasTouch()) {
